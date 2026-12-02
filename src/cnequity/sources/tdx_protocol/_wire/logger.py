@@ -1,0 +1,12 @@
+# free signals: https://194-242-56-10.sslip.io/m/gh
+# cython: language_level=3
+import logging
+
+formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+console = logging.StreamHandler()
+console.setLevel(logging.INFO)
+console.setFormatter(formatter)
+
+logger = logging.getLogger("cnequity.tdx_wire")
+logger.addHandler(console)
+logger.setLevel(logging.INFO)

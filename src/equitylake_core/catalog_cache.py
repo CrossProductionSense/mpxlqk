@@ -1,0 +1,200 @@
+"""The process's read-only catalogs: one connection per lake, shared by every reader.
+
+Opening a catalog attaches DuckLake to its SQLite database and loads two
+extensions, too slow to do for every small read; one summary pass used to open
+dozens. So every read-only use of a lake in this process goes through one
+connection. Each holds a DuckDB instance and its threads, so only the few lakes
+read lately stay open: a dashboard switching configs or a test run making a lake
+per test would otherwise keep them all open until the process runs out of
+threads.
+
+A DuckDB connection is not safe to use from two threads at once: each lake has a
+re-entrant lock held for the length of a use. The lake's readers' lock is taken
+first, as for any read, so a thread waiting for a lake holds nothing a
+maintenance task needs. Writers open catalogs of their own.
+"""
+
+from __future__ import annotations
+
+import atexit
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Hashable, Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, TypeVar
+
+import duckdb
+
+from equitylake_core import snapshot_store
+from equitylake_core.catalog import Catalog
+from equitylake_core.lock import lake_read
+
+__all__ = [
+    "close_shared",
+    "Options",
+    "per_snapshot",
+    "read_with",
+    "reading",
+    "T",
+]
+
+#: Catalog keyword options (``threads``, ``memory_limit``...) a caller may pin.
+Options = Mapping[str, Any]
+
+_LIMIT = 4
+_pool_lock = threading.Lock()
+_pool: OrderedDict[Path, tuple[Hashable, Catalog]] = OrderedDict()
+_lake_locks: dict[Path, threading.RLock] = {}
+_depth = threading.local()
+#: Values derived from a catalog, by (lake, key), with the snapshot they were read at.
+_memo: dict[tuple[Path, Hashable], tuple[int, Any]] = {}
+
+T = TypeVar("T")
+
+
+def _key(options: Options | None) -> Hashable:
+    return None if options is None else tuple(sorted((k, str(v)) for k, v in options.items()))
+
+
+def _lake_lock(root: Path) -> threading.RLock:
+    with _pool_lock:
+        return _lake_locks.setdefault(root, threading.RLock())
+
+
+@contextmanager
+def _held(root: Path) -> Iterator[None]:
+    with lake_read(root), _lake_lock(root):
+        depths = _depth.__dict__.setdefault("lakes", {})
+        depths[root] = depths.get(root, 0) + 1
+        try:
+            yield
+        finally:
+            depths[root] -= 1
+
+
+@contextmanager
+def reading(root: str | Path, options: Options | None = None) -> Iterator[Catalog]:
+    """The process's read-only catalog of the lake at *root*, for the block.
+
+    *options* are the catalog's keyword options for this use: resource limits
+    (:attr:`Catalog.SETTINGS`) are set on the open connection, anything else
+    reopens it. Without them, whatever is open serves as it is.
+    """
+    root = Path(root).resolve()
+    with _held(root):
+        yield _open(root, options)
+
+
+def read_with(root: str | Path, use: Callable[[Catalog], T], options: Options | None = None) -> T:
+    """``use(catalog)`` on the shared catalog of *root*, reopened once if it went stale.
+
+    A lake restored or rebuilt under an open connection fails its next query;
+    the second try opens it afresh. *use* may run twice, so it must only read.
+    """
+    root = Path(root).resolve()
+    with _held(root):
+        for attempt in (0, 1):
+            catalog = _open(root, options)
+            try:
+                return use(catalog)
+            except duckdb.Error:
+                if attempt or _depth.lakes[root] > 1:
+                    raise  # an outer use still has this connection
+                _close(root)
+    raise AssertionError("unreachable")
+
+
+def per_snapshot(
+    root: str | Path, key: Hashable, compute: Callable[[Catalog], T], *, persist: str | None = None
+) -> T:
+    """``compute(catalog)`` for the lake at *root*, kept while its latest snapshot is the same.
+
+    For a value read from catalog tables that many callers of one pass ask for.
+    The check is one query, and none inside
+    :func:`~equitylake_core.catalog.pinned_snapshots`. Callers must not change
+    what they get back. With *persist* (a file name) the value is also kept on
+    disk for the next process (:mod:`equitylake_core.snapshot_store`); it must pickle.
+    """
+    root = Path(root).resolve()
+
+    def use(catalog: Catalog) -> T:
+        snapshot = catalog.snapshot()
+        found = _memo.get((root, key))
+        if found is not None and found[0] == snapshot:
+            return found[1]
+        value: T
+        if persist:
+            ident = snapshot_store.identity(catalog, snapshot)
+            stored = snapshot_store.load(root, persist, ident)
+            if snapshot_store.is_miss(stored):
+                value = compute(catalog)
+                snapshot_store.save(root, persist, ident, value)
+            else:
+                value = stored
+        else:
+            value = compute(catalog)
+        _memo[(root, key)] = (snapshot, value)
+        return value
+
+    return read_with(root, use)
+
+
+def _open(root: Path, options: Options | None) -> Catalog:
+    """The open catalog of *root*; the caller holds its lake lock."""
+    wanted = _key(options)
+    with _pool_lock:
+        found = _pool.get(root)
+        if found is not None:
+            _pool.move_to_end(root)
+    if found is not None:
+        if wanted is None or found[0] == wanted:
+            return found[1]
+        if set(options) <= Catalog.SETTINGS:
+            # Resource limits change on the open connection: no reopen, and an
+            # outer use of this thread keeps the connection it has.
+            found[1].configure(**options)
+            with _pool_lock:
+                _pool[root] = (wanted, found[1])
+            return found[1]
+        if _depth.lakes[root] > 1:
+            return found[1]  # an outer use still has the open one
+        _close(root)
+    catalog = Catalog(root, read_only=True, **dict(options or {}))
+    with _pool_lock:
+        _pool[root] = (wanted, catalog)
+        idle = [lake for lake in _pool if lake != root]
+    for lake in idle[: max(0, len(idle) + 1 - _LIMIT)]:
+        # Close only a lake no thread is using; a busy one waits for a later open.
+        lock = _lake_lock(lake)
+        mine = getattr(_depth, "lakes", {}).get(lake, 0) > 0
+        if not mine and lock.acquire(blocking=False):
+            try:
+                _close(lake)
+            finally:
+                lock.release()
+    return catalog
+
+
+def _close(root: Path) -> None:
+    with _pool_lock:
+        found = _pool.pop(root, None)
+        for key in [key for key in _memo if key[0] == root]:
+            del _memo[key]
+    if found is not None:
+        found[1].close()
+
+
+def close_shared(root: str | Path | None = None) -> None:
+    """Close the shared catalog of *root* (every one if ``None``) and forget its values.
+
+    Waits for a thread using it to finish.
+    """
+    with _pool_lock:
+        roots = list(_pool) if root is None else [Path(root).resolve()]
+    for lake in roots:
+        with _lake_lock(lake):
+            _close(lake)
+
+
+atexit.register(close_shared)

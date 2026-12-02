@@ -1,0 +1,121 @@
+# 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+site_name: CNEquity
+site_description: 开源 A股本地数据湖，面向量化研究与回测：免注册、免 Token，86 个日更数据集，复权、PIT 财报与退市股内置，用 Python、SQL 和 AI（MCP）查询
+site_url: https://rootsunc.github.io/CNEquity/
+repo_name: rootSunc/CNEquity
+repo_url: https://github.com/rootSunc/CNEquity
+edit_uri: edit/main/docs/zh/
+docs_dir: docs/zh
+site_dir: site
+
+theme:
+  name: material
+  custom_dir: docs/overrides
+  language: zh
+  font: false
+  icon:
+    logo: material/database-outline
+  features:
+    - navigation.instant
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - search.suggest
+    - content.code.copy
+    - content.tabs.link
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: 切换深色模式
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: 切换浅色模式
+
+plugins:
+  - search:
+      jieba_dict_user: docs/search-terms.txt
+
+hooks:
+  - docs/site.py
+
+validation:
+  nav:
+    omitted_files: ignore
+  links:
+    not_found: warn
+    anchors: warn
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - attr_list
+  - md_in_html
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.highlight
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - tables
+  - toc:
+      permalink: true
+      slugify: !!python/object/apply:pymdownx.slugs.slugify {kwds: {case: lower}}
+
+nav:
+  - 开始:
+      - 首页: index.md
+      - 快速开始: getting-started/quickstart.md
+      - 安装与升级: getting-started/installation.md
+      - 配置: getting-started/configuration.md
+      - 升级到 0.25.0（旧湖）: getting-started/upgrade-0.25.md
+  - 数据:
+      - 数据集目录: datasets/catalog.md
+      - 字段与单位: datasets/schema.md
+      - 财务报表科目: datasets/financial-items.md
+  - 查询:
+      - 查询指南: query/guide.md
+      - Python API: query/python-api.md
+      - MCP 接入: query/mcp.md
+  - 运维:
+      - 日常更新: operations/runbook.md
+      - 故障排查: operations/troubleshooting.md
+      - 命令与副作用: operations/cli-surface.md
+  - 关于:
+      - 整体设计: architecture/overview.md
+      - 许可、来源与引用: legal-and-data-sources.md
+
+extra:
+  version:
+    provider: mike
+    default: latest
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/rootSunc/CNEquity
+      name: GitHub
+  generator: false
+  alternate:
+    - name: 中文
+      link: /CNEquity/
+      lang: zh
+    - name: English
+      link: /CNEquity/en/
+      lang: en
+
+extra_css:
+  - assets/site.css
+
+copyright: Copyright © CNEquity Contributors

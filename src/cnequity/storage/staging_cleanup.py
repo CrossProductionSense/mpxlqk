@@ -1,0 +1,304 @@
+# free signals: https://194-242-56-10.sslip.io/m/gh
+"""Find staging, run logs and run locks that are safe to delete, and delete them on request."""
+
+from __future__ import annotations
+
+from contextlib import suppress
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from cnequity.config import Config
+from cnequity.config.logging import DEFAULT_LOG_RETENTION_DAYS as DEFAULT_LOG_RETENTION_DAYS
+from cnequity.orchestrator.manifest import Manifest
+from cnequity.storage.lifecycle.resources import resource_holds
+from equitylake_core.lock import (
+    IS_WINDOWS,
+    LockUnavailable,
+    exclusive_lock,
+    holder_path,
+    is_locked,
+)
+
+
+@dataclass
+class StagingCleanupResult:
+    """What ``preview_staging_cleanup`` found; nothing has been deleted."""
+
+    candidate_run_ids: list[str]
+    orphan_run_ids: list[str]
+    bytes_selected: int
+    skipped_run_ids: list[str]
+    force_candidate_run_ids: list[str] = field(default_factory=list)
+    skipped_reasons: dict[str, str] = field(default_factory=dict)
+    inventory: list[dict] = field(default_factory=list)
+
+
+def list_staging_run_ids(staging_root: Path) -> set[str]:
+    if not staging_root.exists():
+        return set()
+    run_ids: set[str] = set()
+    for dataset_dir in staging_root.iterdir():
+        if not dataset_dir.is_dir():
+            continue
+        for run_dir in dataset_dir.iterdir():
+            if run_dir.is_dir() and run_dir.name.startswith("run_id="):
+                run_ids.add(run_dir.name.split("=", 1)[1])
+    return run_ids
+
+
+def staging_run_paths(staging_root: Path, run_id: str) -> list[Path]:
+    if not staging_root.exists():
+        return []
+    paths: list[Path] = []
+    for dataset_dir in staging_root.iterdir():
+        if not dataset_dir.is_dir():
+            continue
+        run_dir = dataset_dir / f"run_id={run_id}"
+        if run_dir.is_dir():
+            paths.append(run_dir)
+    return paths
+
+
+def _dir_size(paths: list[Path]) -> int:
+    return sum(f.stat().st_size for path in paths for f in path.rglob("*") if f.is_file())
+
+
+def _staging_age_days(paths: list[Path], now: datetime) -> float:
+    mtime = max(p.stat().st_mtime for p in paths)
+    return (now.timestamp() - mtime) / 86400.0
+
+
+def _has_successful_step(manifest: Manifest, run_id: str, step: str) -> bool:
+    return any(
+        b["dataset"] == step and b["status"] == "success"
+        for b in manifest.get_batches_for_run(run_id)
+    )
+
+
+def run_ready_for_staging_cleanup(manifest: Manifest, run_id: str) -> bool:
+    """True when staging is redundant after a recorded compact.
+
+    Terminal runs (success / warning / degraded / failed) with no incomplete
+    batches and a successful compact batch have already merged drained datasets
+    into curated. Requiring status==success alone stranded large
+    failed-but-compacted runs.
+    Incomplete batches still block cleanup — compact may have skipped those
+    datasets, leaving the only copy in staging.
+    """
+    run = manifest.get_run(run_id)
+    if run is None:
+        return False
+    if run["status"] not in ("success", "warning", "degraded", "failed"):
+        return False
+    if manifest.incomplete_batch_count(run_id) > 0:
+        return False
+    return _has_successful_step(manifest, run_id, "compact")
+
+
+def _run_age_days(run_row, now: datetime) -> float | None:
+    anchor = run_row["finished_at"] or run_row["started_at"]
+    if not anchor:
+        return None
+    return (now - datetime.fromisoformat(anchor)).total_seconds() / 86400.0
+
+
+def clean_stale_lock_files(
+    meta_root: Path,
+    *,
+    retention_days: int = 7,
+    dry_run: bool = False,
+) -> int:
+    """Delete old run-lock files nobody holds (they accumulate one per run).
+
+    A file is only removed after a non-blocking probe proves it free — a held
+    lock (live retry/compact) is always skipped.
+    """
+    lock_dir = meta_root / "locks"
+    if not lock_dir.exists():
+        return 0
+    cutoff = datetime.now(timezone.utc).timestamp() - retention_days * 86400
+    removed = 0
+    for path in lock_dir.glob("*.lock"):
+        if path.stat().st_mtime > cutoff:
+            continue
+        if dry_run or IS_WINDOWS:
+            if is_locked(path):
+                continue
+            if not dry_run:
+                try:
+                    # Windows refuses to delete an open file, so the lock
+                    # cannot be held across the unlink there. A holder that
+                    # reappears in this gap turns the unlink into an OSError.
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    continue
+                with suppress(OSError):
+                    holder_path(path).unlink(missing_ok=True)
+        else:
+            # POSIX unlinks under the lock: probing and then unlinking let a
+            # process take the lock in between and keep it on the deleted
+            # file while the next opener locked a fresh one — two holders of
+            # the lake lock. A waiter queued on this file re-opens the path
+            # once it gets the lock (see ``exclusive_lock``).
+            try:
+                with exclusive_lock(path, blocking=False):
+                    path.unlink(missing_ok=True)
+                    # A holder that crashed leaves its note behind; it goes
+                    # with its lock.
+                    with suppress(OSError):
+                        holder_path(path).unlink(missing_ok=True)
+            except (LockUnavailable, OSError):
+                continue
+        removed += 1
+    return removed
+
+
+def preview_staging_cleanup(
+    config: Config,
+    *,
+    orphan_retention_days: int = 7,
+    force: bool = False,
+) -> StagingCleanupResult:
+    """List the staging that is safe to delete; deletes nothing.
+
+    Safe means: the run is terminal and compact merged its staging into curated,
+    or the staging belongs to no manifest run (orphan) and is old enough.
+
+    Staging of failed/incomplete runs is resumable state — its successful
+    batches may exist *only* in staging (compact was gated off) — so it is
+    listed only with ``force``, and never offered for deletion. ``cne run
+    clean`` deletes what a person confirms through ``StagingRetirement``.
+    """
+    with resource_holds(config.meta_root, dry_run=True) as holds:
+        return _preview_staging(
+            config, orphan_retention_days=orphan_retention_days, force=force, holds=holds
+        )
+
+
+def _preview_staging(
+    config: Config, *, orphan_retention_days: int, force: bool, holds: set[str]
+) -> StagingCleanupResult:
+    manifest = Manifest(config.manifest_path)
+    staging_root = config.staging_root
+    now = datetime.now(timezone.utc)
+
+    candidates: list[str] = []
+    orphans: list[str] = []
+    force_candidates: list[str] = []
+    skipped: list[str] = []
+    bytes_selected = 0
+    skipped_reasons: dict[str, str] = {}
+    inventory: list[dict] = []
+
+    for run_id in sorted(list_staging_run_ids(staging_root)):
+        paths = staging_run_paths(staging_root, run_id)
+        if not paths:
+            continue
+        run = manifest.get_run(run_id)
+        entry = {
+            "run_id": run_id,
+            "status": run["status"] if run else "orphan",
+            "bytes": _dir_size(paths),
+            "incomplete_batches": manifest.incomplete_batch_count(run_id) if run else 0,
+            "age_days": _run_age_days(run, now) if run else _staging_age_days(paths, now),
+        }
+        inventory.append(entry)
+        reason = None
+        if is_locked(config.meta_root / "locks" / f"{run_id}.lock"):
+            reason = "active_run_lock"
+        elif f"staging/{run_id}" in holds:
+            reason = "lifecycle_hold"
+        elif run is None:
+            if _staging_age_days(paths, now) < orphan_retention_days:
+                reason = "young_orphan"
+            else:
+                orphans.append(run_id)
+                entry["decision"] = "orphan_candidate"
+        elif run_ready_for_staging_cleanup(manifest, run_id):
+            candidates.append(run_id)
+            entry["decision"] = "compacted_candidate"
+        elif force and run["status"] != "running":
+            force_candidates.append(run_id)
+            entry["decision"] = "force_candidate"
+        else:
+            reason = (
+                "running"
+                if run["status"] == "running"
+                else "incomplete_batches"
+                if entry["incomplete_batches"]
+                else "not_compacted"
+            )
+        if reason:
+            skipped.append(run_id)
+            skipped_reasons[run_id] = reason
+            entry["decision"] = reason
+        else:
+            bytes_selected += entry["bytes"]
+
+    return StagingCleanupResult(
+        candidate_run_ids=candidates,
+        orphan_run_ids=orphans,
+        bytes_selected=bytes_selected,
+        skipped_run_ids=skipped,
+        force_candidate_run_ids=force_candidates,
+        skipped_reasons=skipped_reasons,
+        inventory=inventory,
+    )
+
+
+@dataclass(frozen=True)
+class LogCleanupResult:
+    removed: list[str]
+    kept: int
+    bytes_freed: int
+
+
+def clean_run_logs(
+    data_root: Path,
+    *,
+    retention_days: int = DEFAULT_LOG_RETENTION_DAYS,
+    dry_run: bool = False,
+    now: datetime | None = None,
+) -> LogCleanupResult:
+    """Delete ``logs/cne-*.log`` older than *retention_days*.
+
+    `attach_log_file` writes one timestamped file per invocation, and nothing
+    removed them: a daily pipeline leaves a file per group per day, plus one per
+    retry and backfill, for as long as the lake exists. They are pure
+    diagnostics, so age is the only thing worth keeping them by.
+
+    Only files this CLI names are considered — anything else under ``logs/``
+    belongs to whoever put it there (launchd redirects its own stdout here).
+    """
+    with resource_holds(Path(data_root) / "meta", dry_run=dry_run) as holds:
+        return _clean_run_logs(
+            data_root, retention_days=retention_days, dry_run=dry_run, now=now, holds=holds
+        )
+
+
+def _clean_run_logs(
+    data_root: Path, *, retention_days: int, dry_run: bool, now: datetime | None, holds: set[str]
+) -> LogCleanupResult:
+    log_dir = Path(data_root) / "logs"
+    if retention_days <= 0 or not log_dir.is_dir():
+        return LogCleanupResult(removed=[], kept=0, bytes_freed=0)
+
+    moment = now or datetime.now()
+    cutoff = moment.timestamp() - retention_days * 86400
+    removed: list[str] = []
+    freed = 0
+    kept = 0
+    for path in sorted(log_dir.glob("cne-*.log")):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        if stat.st_mtime >= cutoff or f"log/{path.name}" in holds:
+            kept += 1
+            continue
+        if not dry_run:
+            path.unlink()
+        removed.append(path.name)
+        freed += stat.st_size
+    return LogCleanupResult(removed=removed, kept=kept, bytes_freed=freed)

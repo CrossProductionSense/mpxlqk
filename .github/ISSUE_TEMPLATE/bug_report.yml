@@ -1,0 +1,11 @@
+name: 遇到问题
+description: 数据不对、命令报错、某个来源取不到了，都可以从这里说
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 怎么方便怎么写。能附上运行的命令、报错和 `cne --version` 最好；本机路径、代理和 token 记得打码。
+    validations:
+      required: true

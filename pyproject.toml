@@ -1,0 +1,288 @@
+# 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cnequity"
+version = "0.29.0"
+description = "开源 A 股本地数据湖，用于量化研究、回测与 AI Agent | Open-source, self-hosted China A-share data lake for quant research, backtesting and AI agents"
+# Short PyPI page (absolute links only). GitHub keeps README.md / README.en.md.
+readme = "README.pypi.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE*", "NOTICE"]
+authors = [{ name = "CNEquity Contributors" }]
+keywords = [
+  "a-share",
+  "ashare",
+  "astock",
+  "china-stock",
+  "china-stocks",
+  "china-equity",
+  "data-lake",
+  "mcp",
+  "ai-agent",
+  "duckdb",
+  "polars",
+  "parquet",
+  "quantitative-finance",
+  "quant",
+  "backtesting",
+  "market-data",
+  "akshare",
+  "tushare",
+  "baostock",
+  "A股",
+  "股票数据",
+  "量化",
+  "回测",
+  "数据湖",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Financial and Insurance Industry",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Office/Business :: Financial :: Investment",
+]
+# One install, no extras: `pip install cnequity` brings every runtime source
+# the daily pipeline and the backfill paths need. Splitting these out again would
+# bring back the failure mode that motivated folding them in — a source enabled
+# in config with no package behind it, degrading silently on a scheduled run.
+dependencies = [
+  # The lake engine, its own distribution built from src/equitylake_core (a
+  # workspace member, see [tool.uv.workspace]). Pinned exactly: the two move together.
+  "equitylake-core==0.2.0",
+  "click>=8.1",
+  "duckdb>=2.0",
+  # The 0.25 floor existed only so mootdx (httpx>=0.25,<0.26) could co-resolve.
+  # mootdx is gone — the TDX client is vendored — so nothing caps httpx now and
+  # the floor just marks the oldest release with the Client() options we use.
+  "httpx>=0.25",
+  # Chrome TLS impersonation for push2his (plain httpx often gets Empty reply overseas).
+  "curl_cffi>=0.7",
+  "polars>=1.32",
+  # Option pricing (domain/option_pricing.py) vectorises Black-76 and BAW over
+  # a session's strikes. Already present through pandas; declared because the
+  # lake now imports it directly.
+  "numpy>=1.26",
+  "pyarrow>=15.0",
+  # CNINFO issuer notices are the primary source for exact historical cash
+  # payment dates.  pypdf extracts the text whose symbol, ex-date, pretax cash
+  # amount and payment date are all cross-checked before a repair is accepted.
+  # Public issuer reports may use AES even with an empty document password.
+  "pypdf[crypto]>=5.0",
+  "PyYAML>=6.0",
+  # No AkShare. Its two call sites wrapped endpoints already queried directly —
+  # the ST board (push2 clist) and the PMI / 货币供应量 datacenter reports — so it
+  # bought a parsing layer, 14 transitive packages and the mini-racer collision
+  # rather than a second source. See issue #3.
+  # Baostock: valuation / ST / delisted-bar history for `cne init` and backfills.
+  "baostock>=0.8",
+  # SnowNLP: on-demand stock_news sentiment ([sentiment] use_snownlp).
+  "snownlp>=0.12",
+  # Shenwan / CNI / the exchanges publish constituent history and notices as XLS
+  # and XLSX; pandas is here as a parser, not as a dataframe layer (baostock
+  # needs it too). polars' own reader (calamine, via fastexcel) is not a drop-in
+  # replacement: it decodes some SSE .xls notices into garbage — every Chinese
+  # cell, no error — and drops blank rows inside a sheet, which shifts parsers
+  # that read by position. Re-test on archived payloads before switching.
+  "pandas>=2.0",
+  "openpyxl>=3.0",
+  "xlrd>=2.0",
+  # `cne serve` — the read-only lake dashboard. FastAPI earns its ~8 packages on
+  # the response models and the OpenAPI page they generate: /api/docs is the
+  # API reference, so it cannot drift from the handlers, and the same models are
+  # what keep the CLI's JSON and the dashboard's JSON one contract instead of
+  # two. Starlette alone would route just as well and document nothing.
+  "fastapi>=0.110",
+  "uvicorn>=0.27",
+]
+
+# No [project.optional-dependencies]. Everything is a hard dependency.
+# `pip install "cnequity[tdx]"` from an older doc still installs correctly —
+# pip prints "does not provide the extra 'tdx'" and carries on, uv is silent —
+# so declaring empty extras would only advertise things that no longer exist.
+
+# Contributor tooling lives in a PEP 735 dependency group, not an extra: it is
+# never part of what a user installs. `pip install --group dev` (pip >= 25.1) or
+# `uv sync`.
+[dependency-groups]
+dev = [
+  "pytest>=8.0",
+  "pytest-timeout>=2.3",
+  # Pinned to a minor line: CI runs `ruff format --check`, and the formatter's
+  # line-wrapping changes between minors, so an unpinned `ruff>=0.4` turns any
+  # upstream release into a red build on code nobody touched.
+  "ruff>=0.15,<0.16",
+  # Runs the same two checks before the commit instead of after the push.
+  # `pre-commit install` once per clone; see .pre-commit-config.yaml.
+  "pre-commit>=3.5",
+  "pytest-randomly>=5.0.0",
+  # Runs the unit suite on every core (`pytest tests/unit -n auto`): serially it
+  # takes about 40 minutes, which is too slow to run before every commit.
+  "pytest-xdist>=3.6",
+  # Extracts and compiles the translation catalog (scripts/dev/i18n_catalog.py);
+  # the installed package reads the compiled .mo with the standard library.
+  # Pinned to a minor line for the same reason as ruff: the committed .mo is
+  # whatever this Babel writes, and 2.19 already compiled the same .po differently.
+  "babel>=2.18,<2.19",
+  "basedpyright>=1.31,<2",
+]
+
+[project.urls]
+Homepage = "https://github.com/rootSunc/CNEquity"
+Documentation = "https://rootsunc.github.io/CNEquity/"
+Source = "https://github.com/rootSunc/CNEquity"
+Changelog = "https://github.com/rootSunc/CNEquity/blob/main/CHANGELOG.md"
+Citation = "https://github.com/rootSunc/CNEquity/blob/main/CITATION.cff"
+Issues = "https://github.com/rootSunc/CNEquity/issues"
+
+[project.scripts]
+cne = "cnequity.cli.main:cli"
+# Same CLI under the package name, so `uvx cnequity mcp ...` works — the
+# command the MCP Registry builds from server.json.
+cnequity = "cnequity.cli.main:cli"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+# equitylake_core ships as its own distribution (`equitylake-core`).
+include = ["cnequity*"]
+
+[tool.setuptools.data-files]
+"share/cnequity" = ["sources/SOURCES.yml"]
+# Versioned dataset contracts are release governance artifacts, not runtime
+# Python modules.  Ship this release's contract alongside the installed policy
+# so an offline consumer can retain the exact contract it was built with; no
+# code reads it.  Earlier contracts stay in the repository and the sdist.
+"share/cnequity/contracts" = ["contracts/v0.29.0.json"]
+
+[tool.setuptools.package-data]
+cnequity = [
+    "py.typed",
+    "datasets/index_constituents/seeds/*.json",
+    # Required by BSE symbol migration and full-lake audits on installed wheels.
+    "domain/seeds/*.json",
+    "datasets/sector_bars/seeds/*.json",
+    # hexin-v token generator for 同花顺 data pages (vendored from AKShare, MIT);
+    # run under Deno with no permissions — see sources/ths_hexin.py.
+    "sources/ths_js/*.js",
+    # Public DigiCert intermediate that swsresearch.com fails to send. Without
+    # it in the wheel every Shenwan fetch fails TLS verification on a fresh
+    # install — see datasets/industry_members/sw.py.
+    "datasets/industry_members/*.pem",
+    "config/templates/*.toml",
+    # Compiled translations, read with the standard library's gettext. The
+    # .po source travels too so an installed copy can be inspected or fixed.
+    "locale/*/LC_MESSAGES/*.mo",
+    "locale/*/LC_MESSAGES/*.po",
+    # The dashboard page. Self-contained on purpose (no CDN, no build step): a
+    # lake often runs on an offline box or behind a proxy that would turn an
+    # external asset into a page that does not load.
+    "serve/static/*.html",
+    "serve/static/*.js",
+    "serve/static/*.css",
+    # MIT requires the notice to travel with every copy of the vendored code.
+    "sources/tdx_protocol/_wire/LICENSE.tdxpy",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+# Vendored upstream code (tdxpy, MIT), file by file rather than by directory.
+# There is no upstream to re-sync from — tdxpy's last release was 2024 and its
+# being unmaintained is why the tree is vendored at all — so the exclusion is
+# not about keeping a diff cheap. It is about not owning a style: these files
+# are still byte-close to tdxpy, and reformatting them would rewrite code
+# nobody here has read line by line.
+#
+# Deliberately NOT listed, because they are ours and only live here:
+#   _wire/__init__.py                      — TdxWireClient, page caps, heartbeat
+#   parser/std/get_transaction_data.py     — three upstream defects fixed
+#   parser/std/get_history_transaction_data.py — ditto, and raw prices
+# A new file under _wire is ours by default and gets linted; add it below only
+# if it is a fresh port of upstream code.
+extend-exclude = [
+  "src/cnequity/sources/tdx_protocol/_wire/constants.py",
+  "src/cnequity/sources/tdx_protocol/_wire/exceptions.py",
+  "src/cnequity/sources/tdx_protocol/_wire/heartbeat.py",
+  "src/cnequity/sources/tdx_protocol/_wire/helper.py",
+  "src/cnequity/sources/tdx_protocol/_wire/logger.py",
+  "src/cnequity/sources/tdx_protocol/_wire/socket_client.py",
+  "src/cnequity/sources/tdx_protocol/_wire/parser/base.py",
+  "src/cnequity/sources/tdx_protocol/_wire/parser/raw_parser.py",
+  "src/cnequity/sources/tdx_protocol/_wire/parser/setup_commands.py",
+  "src/cnequity/sources/tdx_protocol/_wire/parser/std/get_index_bars.py",
+  "src/cnequity/sources/tdx_protocol/_wire/parser/std/get_security_bars.py",
+  "src/cnequity/sources/tdx_protocol/_wire/parser/std/get_security_count.py",
+  "src/cnequity/sources/tdx_protocol/_wire/parser/std/get_security_list.py",
+  "src/cnequity/sources/tdx_protocol/_wire/parser/std/get_xdxr_info.py",
+]
+# extend-exclude alone only applies while ruff walks a directory. Anything that
+# passes filenames explicitly — pre-commit, an editor-on-save action, a manual
+# `ruff format <path>` — bypasses it and would reformat the vendored tree.
+force-exclude = true
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "W"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Scripts insert repo src onto sys.path before importing the package.
+"scripts/**/*.py" = ["E402"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["cnequity", "equitylake_core"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+# The engine's own tests live with it and also run with only the engine installed.
+testpaths = ["tests", "src/equitylake_core/tests"]
+# Network probes run only with `-m network`.
+# Random order is opt-in (`-p randomly`). The weekly workflow runs one shuffled
+# unit pass; pull requests stay in collection order so a failure stays readable.
+addopts = "-ra -m 'not network' -p no:randomly"
+# Fail loud on a hung test instead of blocking the suite and leaving an
+# orphaned process behind. 120s is slack for one test, not the whole session.
+# `thread` method dumps a traceback pinpointing where the hang occurred.
+timeout = 120
+timeout_method = "thread"
+markers = [
+  "integration: end-to-end tests that exercise the full pipeline (may be slower)",
+  "network: tests that require outbound network access",
+  "real_backoff: keep the real retry backoffs that tests skip by default",
+]
+# A warning in the run output should mean something went unexpectedly wrong.
+# Starlette's TestClient announces an httpx2 preference on import; silence it by
+# message, never broadly, so anything unexpected still surfaces.
+filterwarnings = [
+  # Starlette raises its own warning class, not DeprecationWarning, and does so
+  # at import time — match on the message alone.
+  "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
+
+[tool.basedpyright]
+# Ratchet: today's findings live in .basedpyright/baseline.json and only new
+# ones fail CI. Widen `include` one package at a time as each gets clean.
+include = ["src/equitylake_core", "src/cnequity/query", "src/cnequity/storage"]
+exclude = ["**/__pycache__", "**/_wire", "src/equitylake_core/tests"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+reportMissingModuleSource = false
+
+# The lake engine lives here as a workspace member: `uv sync` installs it
+# editable from src/equitylake_core, while the `cnequity` wheel names it as an
+# ordinary dependency (`equitylake-core==…`) resolved from PyPI.
+[tool.uv.workspace]
+members = ["src/equitylake_core"]
+
+[tool.uv.sources]
+equitylake-core = { workspace = true }

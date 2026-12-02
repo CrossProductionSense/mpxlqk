@@ -1,0 +1,38 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.rootSunc/cnequity",
+  "title": "CNEquity",
+  "description": "Open-source China A-share data lake for AI agents: prices, fundamentals, flows, events, PIT.",
+  "websiteUrl": "https://rootsunc.github.io/CNEquity/query/mcp/",
+  "repository": {
+    "url": "https://github.com/rootSunc/CNEquity",
+    "source": "github"
+  },
+  "version": "0.29.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "cnequity",
+      "version": "0.29.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "named",
+          "name": "--config",
+          "description": "Absolute path to the lake's cnequity.toml. Use `cne init --profile sample` for synthetic data, `cne init --profile demo` for a small live lake, or `cne init` for the full market.",
+          "isRequired": true,
+          "format": "filepath",
+          "placeholder": "/abs/path/to/configs/cnequity.toml"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+name: 想法和建议
+description: 想要的数据、用法上的改进，或者别的想法
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: 想法
+      description: 想做什么研究、现在卡在哪里，随意写。
+    validations:
+      required: true

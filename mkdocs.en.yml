@@ -1,0 +1,50 @@
+# 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+# Build after the Chinese site so the two output directories can coexist.
+INHERIT: mkdocs.yml
+
+site_description: Open-source China A-share local data lake for quant research and backtesting. No sign-up or token, 86 daily datasets with adjustment, point-in-time financials and delisted stocks built in, queried from Python, SQL, and AI over MCP
+site_url: https://rootsunc.github.io/CNEquity/en/
+edit_uri: edit/main/docs/en/
+docs_dir: docs/en
+site_dir: site/en
+
+theme:
+  language: en
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+nav:
+  - Start:
+      - Home: index.md
+      - Quickstart: getting-started/quickstart.md
+      - Install and upgrade: getting-started/installation.md
+      - Configuration: getting-started/configuration.md
+      - Upgrade to 0.25.0 (old lakes): getting-started/upgrade-0.25.md
+  - Data:
+      - Dataset catalog: datasets/catalog.md
+      - Fields and units: datasets/schema.md
+      - Financial statement items: datasets/financial-items.md
+  - Query:
+      - Query guide: query/guide.md
+      - Python API: query/python-api.md
+      - MCP: query/mcp.md
+  - Operations:
+      - Daily updates: operations/runbook.md
+      - Troubleshooting: operations/troubleshooting.md
+      - Commands and side effects: operations/cli-surface.md
+  - About:
+      - Design: architecture/overview.md
+      - License, sources, and citation: legal-and-data-sources.md

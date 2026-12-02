@@ -1,0 +1,23 @@
+# importer -> imported pairs that point up the layer stack; see test_import_layers.py
+cnequity.datasets.trading_calendar.exchange_calendar -> cnequity.query.parquet_scan
+cnequity.datasets.payment_dates.bse_stock_terms -> cnequity.query.reader
+cnequity.datasets.financial_statement_items.eastmoney_legacy -> cnequity.query.parquet_scan
+cnequity.datasets.financial_statement_items.eastmoney_legacy -> cnequity.storage.read_context
+cnequity.datasets.margin_trading.exchange -> cnequity.orchestrator.source_gaps
+cnequity.sources.futures_exchange -> cnequity.storage.derivative_evidence
+cnequity.datasets.derivatives.dce_sina -> cnequity.query.calendar
+cnequity.datasets.tushare.st_history -> cnequity.query.parquet_scan
+cnequity.config.loader -> cnequity.datasets.derivatives
+cnequity.config.loader -> cnequity.sources.throttle
+cnequity.config.loader -> cnequity.diagnostics.source_health
+cnequity.config.loader -> cnequity.orchestrator.registry
+cnequity.config.loader -> cnequity.steps
+cnequity.derive.adj_factors -> cnequity.steps.bars.bar_scope
+cnequity.derive.adj_factors -> cnequity.steps.common
+cnequity.query.reader -> cnequity.quality.verify
+cnequity.query.reader -> cnequity.research.packs
+cnequity.query.receipt -> cnequity.quality.factor_diagnostics
+cnequity.query.universe -> cnequity.quality.delisted_coverage
+cnequity.query.universe -> cnequity.quality.st_coverage
+cnequity.steps.http_common -> cnequity.diagnostics.source_health
+cnequity.storage.layout -> cnequity.query.views
